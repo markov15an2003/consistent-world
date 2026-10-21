@@ -1,0 +1,14 @@
+# Базовые зависимости
+numpy
+opencv-python-headless
+pillow
+websockets>=12
+
+# Модели (нужна видеокарта NVIDIA).
+# torch ставьте CUDA-сборкой, например:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# (выберите сборку по версии CUDA в `nvidia-smi`; мастер подбора — pytorch.org/get-started/locally)
+torch
+diffusers
+transformers
+accelerate

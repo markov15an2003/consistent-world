@@ -1,0 +1,63 @@
+{
+  "world": {
+    "cell": 0.5,
+    "step": 0.5,
+    "n_sectors": 6,
+    "sector_fov": 100.0,
+    "view_hfov": 90.0,
+    "sector_width": 512,
+    "sector_height": 384,
+    "view_width": 640,
+    "view_height": 480
+  },
+  "memory": {
+    "memory_window": null,
+    "decode_cache": 64
+  },
+  "neighbors": {
+    "check_length": 2.0,
+    "max_sources": 3,
+    "min_source_coverage": 0.15,
+    "hole_dilate_px": 12,
+    "feather_px": 16,
+    "cover_margin_deg": 5.0,
+    "seam_color_match": 0.8,
+    "seam_color_sigma": 24.0,
+    "seam_color_falloff": 48.0
+  },
+  "warp": {
+    "stretch_limit": 2.0,
+    "depth_edge_thresh": 0.25,
+    "depth_edge_dilate": 1,
+    "depth_guided_radius": 8,
+    "depth_guided_eps": 0.001,
+    "depth_scale": 1.0,
+    "remap_interp": "cubic"
+  },
+  "generation": {
+    "prompt": "a lush green forest clearing, stylized 3D game, soft light",
+    "prompt_suffix": ", sharp focus, highly detailed",
+    "negative_prompt": "blurry, low quality, lowres, text, watermark, artifacts, jpeg artifacts",
+    "seed": 0,
+    "seed_mode": "per_call",
+    "sd_steps": 30,
+    "sd_guidance": 7.5,
+    "sd_strength": 1.0,
+    "sd_scheduler": "default",
+    "sd_padding_mask_crop": null,
+    "context_sharpen": 0.0
+  },
+  "models": {
+    "device": "cuda",
+    "sd_model": "stable-diffusion-v1-5/stable-diffusion-inpainting",
+    "sd_dtype": "float16",
+    "sd_attention_slicing": false,
+    "codec_vae_dtype": "float32",
+    "depth_model": "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf",
+    "depth_far": 80.0
+  },
+  "misc": {
+    "jpeg_quality": 88,
+    "debug_dir": null
+  }
+}
