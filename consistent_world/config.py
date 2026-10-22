@@ -68,19 +68,18 @@ class Config:
     debug_dir: str | None = None
 
 
-
-    @property
     """Размер сектора (ширина, высота) в пикселях"""
+    @property
     def sector_size(self):
         return (self.sector_width, self.sector_height)
 
-    @property
     """Размер кадра игрока (ширина, высота) в пикселях"""
+    @property
     def view_size(self):
         return (self.view_width, self.view_height)
 
-    @property
     """угловой шаг между центрами соседних секторов панорамы (градусы)"""
+    @property
     def delta_phi(self) -> float:
         return 360.0 / self.n_sectors
 

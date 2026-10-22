@@ -141,7 +141,7 @@ class SectorSynthesizer:
             if cfg.seed_mode == "fixed":
                 seed = cfg.seed
             else:
-                cfg.seed + 7919 * self.n_generated + 31 * i
+                seed = cfg.seed + 7919 * self.n_generated + 31 * i
             gen_raw = self.generator.inpaint(fused, mask, cfg.prompt, seed) #вызов SD на сектор
             gen = self._seam_match(fused, gen_raw, mask) #выравнивание цвета на шве
             # Внутри маски берём результат модели, снаружи — известные пиксели, на границе — переход шириной feather_px

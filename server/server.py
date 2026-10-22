@@ -19,7 +19,7 @@ import argparse, asyncio, json, struct
 import cv2
 import websockets
 from consistent_world.factory import build_world
-from consistent_world.settings import SettingsWatcher, load_or_create
+from consistent_world.settings import SettingsWatcher, load
 
 
 """
@@ -34,9 +34,9 @@ def pack(frame, info, quality: int = 88) -> bytes:
 
 """Загружаются/создаются настройки, загружаются модели и создаётся мир, наблюдатель за файлом настроек, запускается сервер"""
 async def main_async(a):
-    cfg = load_or_create(a.settings)
+    cfg = load(a.settings)
     world = build_world(cfg, device=a.device, sd_model=a.sd_model, depth_model=a.depth_model)
-    watcher = SettingsWatcher(a.settings, cfg
+    watcher = SettingsWatcher(a.settings, cfg)
     lock = asyncio.Lock()
 
     """Дополняет информацию: посещённые ячейки, число секторов, размер ячейки."""

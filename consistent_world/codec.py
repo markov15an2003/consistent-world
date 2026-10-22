@@ -9,10 +9,12 @@ class Codec(ABC):
     """Интерфейс кодека: любая реализация должна уметь кодировать и декодировать изображения."""
 
     @abstractmethod
-    def encode(self, img: np.ndarray) -> np.ndarray: #RGB uint8 [H, W, 3] -> латент
+    def encode(self, img: np.ndarray) -> np.ndarray:
+        """RGB uint8 [H, W, 3] -> латент"""
 
     @abstractmethod
-    def decode(self, latent: np.ndarray) -> np.ndarray: #Латент -> RGB uint8 [H, W, 3]
+    def decode(self, latent: np.ndarray) -> np.ndarray:
+        """Латент -> RGB uint8 [H, W, 3]"""
 
 
 class SDVAECodec(Codec):

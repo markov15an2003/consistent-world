@@ -20,13 +20,6 @@ class World:
 
 
     def reset(self, seed_image=None):
-        """Начинает сессию с нуля: стирает память, ставит игрока в (0, 0) и создаёт первый сектор.
-
-        Порядок: пустой индекс -> декодер и синтезатор (они держат ссылку на индекс) -> поза игрока ->
-        стартовое изображение (по промпту или переданное) -> запись его в индекс как сектор 0 ->
-        отметка о посещении первой ячейки. Вызывается при создании мира, по команде «сброс» от клиента
-        и при изменении геометрии панорамы в настройках (старые сектора перестают подходить).
-        """
         c = self.cfg
         self.index = SpatialIndex() #память мира: ячейка -> {сектор -> латент}
         self.decoder = PanoramaDecoder(c, self.index, self.codec) #собирает кадры из секторов
@@ -34,15 +27,14 @@ class World:
         self.x = self.y = 0.0 #позиция игрока на плоскости (мировые единицы)
         self.yaw = 0.0 #направление взгляда, градусы
         self.visits: list = [] #посещённые ячейки по давности (последняя — текущая)
-        if seed_image is not None:
-            img = seed_image 
-        else:
-            self.generator.seed_image(c.sector_size, c.seed)
+        if seed_image is None:
+            seed_image = self.generator.seed_image(c.sector_size, c.seed)
+        img = seed_image
         self.synth.put_seed(self.key, 0, img)
         self._touch()
 
-    @property
     """координаты игрока, округлённые до сетки с шагом Δ"""
+    @property
     def key(self):
         return key_of(self.x, self.y, self.cfg.cell)
 

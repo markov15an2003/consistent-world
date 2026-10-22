@@ -8,11 +8,11 @@ import numpy as np
 class DepthEstimator(ABC):
 
     @abstractmethod
-    def estimate(self, rgb: np.ndarray, K) -> np.ndarray: #rgb uint8 [H, W, 3] -> глубина float32 [H, W] (z-координата вдоль оптической оси, метры)"""
+    def estimate(self, rgb: np.ndarray, K) -> np.ndarray:
+        """rgb uint8 [H, W, 3] -> глубина float32 [H, W] (z-координата вдоль оптической оси, метры)"""
 
 
 class DepthAnythingMetric(DepthEstimator):
-    """Depth Anything V2 (метрическая версия) через transformers"""
 
     def __init__(self, model_id="depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf", device="cuda", far=80.0):
         from transformers import pipeline

@@ -1,6 +1,6 @@
 from __future__ import annotations
 import dataclasses, difflib, json, os
-from .config import Config, SECTIONS, STRUCTURAL, RESTART, NULLABLE, DEPRECATED
+from .config import Config, SECTIONS, STRUCTURAL, RESTART, NULLABLE
 
 
 def _coerce(name: str, default, v):

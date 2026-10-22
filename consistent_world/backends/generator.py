@@ -8,10 +8,12 @@ import numpy as np
 class Generator(ABC):
 
     @abstractmethod
-    def inpaint(self, image: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray: #image uint8 [H, W, 3]; mask bool [H, W] -> uint8 [H, W, 3]
+    def inpaint(self, image: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray:
+        """image uint8 [H, W, 3]; mask bool [H, W] -> uint8 [H, W, 3]"""
 
     @abstractmethod
-    def seed_image(self, size, seed: int) -> np.ndarray: #Стартовый кадр размера size = (W, H) для первой позиции мира
+    def seed_image(self, size, seed: int) -> np.ndarray:
+        """Стартовый кадр размера size = (W, H) для первой позиции мира"""
 
 
 class SDInpainter(Generator):
