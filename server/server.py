@@ -12,6 +12,9 @@ WebSocket-сервер: принимает команды клиента (Godot)
     текст {"status": "working"} — команда принята, идёт обработка
     текст {"error": "..."} — при обработке произошла ошибка
     бинарный пакет: <uint32 LE: длина JSON> <JSON с информацией> <JPEG-кадр>
+    
+    blocked — шаг остановлен препятствием; walls — рёбра графа препятствий
+    [[x0, y0, x1, y1, подтверждено(0/1)], ...]; walls_confirmed — число подтверждённых препятствий.
 """
 
 from __future__ import annotations
@@ -80,7 +83,8 @@ async def main_async(a):
                 info["notes"] = notes
                 payload = pack(frame, visited_info(info), cfg.jpeg_quality)
                 print(f"frame {len(payload)/1024:.0f} KiB, {info['ms_total']:.0f} ms, "
-                      f"generated={len(info['generated'])}", flush=True)
+                      f"generated={len(info['generated'])}, walls={info['walls_confirmed']}"
+                      + (", BLOCKED" if info["blocked"] else ""), flush=True)
                 await ws.send(payload)
 
     async with websockets.serve(handler, a.host, a.port, max_size=None, ping_interval=None):

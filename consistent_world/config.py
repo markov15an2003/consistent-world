@@ -41,6 +41,21 @@ class Config:
     depth_scale: float = 1.0 #множитель метрической глубины
     remap_interp: str = "cubic" # linear | cubic | lanczos
 
+    #obstacles
+    obstacle_enabled: bool = True #подсистема препятствий включена
+    obstacle_depth: float = 3.0 #D_wall - ближе этой глубины объект считается препятствием (в единицах глубины после depth_scale)
+    obstacle_strip_margin: float = 0.25 #доля кадра сверху и снизу, исключаемая из поиска
+    obstacle_near_frac: float = 0.5 #столбец - препятствие, если доля близких пикселей полосы в нём не меньше этой
+    obstacle_min_width_px: int = 16 #участки уже этого числа столбцов отбрасываются
+    obstacle_depth_jump: float = 0.3 #|Δ ln глубины|: скачок глубины, разделяющий два объекта, допуск глубины внутри одного объекта
+    obstacle_merge_dist: float = 0.75 #макс расстояние, на котором два наблюдения считаются одним ребром (мировые единицы)
+    obstacle_merge_angle: float = 25.0 #макс угол между наблюдениями одного ребра, градусы
+    obstacle_confirm_count: int = 2 #число разных ячеек, из которых ребро должно быть замечено, чтобы считаться подтверждённым
+    obstacle_player_radius: float = 0.35 #ближе этого расстояния к подтверждённому ребру приближаться нельзя
+    obstacle_texture_mode: str = "ip_adapter" # ip_adapter | paste | none - как воспроизводить текстуру препятствия
+    obstacle_texture_px: int = 128 #сторона квадратного фрагмента, кодируемого в дескриптор L_wall, кратно 8
+    obstacle_ip_scale: float = 0.6 #сила IP-Adapter (0..1)
+
     #generation
     prompt: str = "a lush green forest clearing, stylized 3D game, soft light"
     prompt_suffix: str = ", sharp focus, highly detailed"
@@ -62,6 +77,8 @@ class Config:
     codec_vae_dtype: str = "float32"
     depth_model: str = "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf"
     depth_far: float = 80.0
+    ip_adapter_repo: str = "h94/IP-Adapter" #репозиторий весов IP-Adapter (нужен при obstacle_texture_mode = ip_adapter)
+    ip_adapter_weight: str = "ip-adapter_sd15.bin" #файл весов в подпапке models/ репозитория
 
     # misc
     jpeg_quality: int = 88
@@ -99,6 +116,19 @@ class Config:
         assert self.sd_scheduler in ("default", "euler_a", "dpmpp_2m", "ddim", "unipc")
         assert self.sd_dtype in ("float16", "float32") and self.codec_vae_dtype in ("float16", "float32")
         assert 0.0 <= self.sd_strength <= 1.0
+        assert 0.0 <= self.obstacle_strip_margin < 0.5, "obstacle_strip_margin должен быть в [0, 0.5)"
+        assert 0.0 < self.obstacle_near_frac <= 1.0, "obstacle_near_frac должен быть в (0, 1]"
+        assert self.obstacle_depth > 0 and self.obstacle_depth_jump > 0 and self.obstacle_merge_dist > 0, \
+            "obstacle_depth, obstacle_depth_jump и obstacle_merge_dist должны быть > 0"
+        assert self.obstacle_min_width_px >= 1 and self.obstacle_confirm_count >= 1, \
+            "obstacle_min_width_px и obstacle_confirm_count должны быть >= 1"
+        assert 0.0 <= self.obstacle_merge_angle < 90.0, "obstacle_merge_angle должен быть в [0, 90)"
+        assert self.obstacle_player_radius >= 0.0, "obstacle_player_radius не может быть отрицательным"
+        assert self.obstacle_texture_mode in ("ip_adapter", "paste", "none"), \
+            "obstacle_texture_mode: ip_adapter | paste | none"
+        assert self.obstacle_texture_px >= 16 and self.obstacle_texture_px % 8 == 0, \
+            "obstacle_texture_px должен быть >= 16 и кратен 8"
+        assert 0.0 <= self.obstacle_ip_scale <= 1.0, "obstacle_ip_scale должен быть в [0, 1]"
 
 
 # Разделы settings.json
@@ -108,15 +138,19 @@ SECTIONS = {
     "neighbors": ["check_length", "max_sources", "min_source_coverage", "hole_dilate_px", "feather_px",
                   "cover_margin_deg", "seam_color_match", "seam_color_sigma", "seam_color_falloff"],
     "warp": ["stretch_limit", "depth_edge_thresh", "depth_edge_dilate", "depth_guided_radius", "depth_guided_eps", "depth_scale", "remap_interp"],
+    "obstacles": ["obstacle_enabled", "obstacle_depth", "obstacle_strip_margin", "obstacle_near_frac", "obstacle_min_width_px",
+                  "obstacle_depth_jump", "obstacle_merge_dist", "obstacle_merge_angle", "obstacle_confirm_count",
+                  "obstacle_player_radius", "obstacle_texture_mode", "obstacle_texture_px", "obstacle_ip_scale"],
     "generation": ["prompt", "prompt_suffix", "negative_prompt", "seed", "seed_mode", "sd_steps",
                    "sd_guidance", "sd_strength", "sd_scheduler", "sd_padding_mask_crop", "context_sharpen"],
-    "models": ["device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model", "depth_far"],
+    "models": ["device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model", "depth_far",
+               "ip_adapter_repo", "ip_adapter_weight"],
     "misc": ["jpeg_quality", "debug_dir"],
 }
 
 # Параметры, определяющие устройство хранимых секторов
 STRUCTURAL = {"cell", "n_sectors", "sector_fov", "sector_width", "sector_height"}
 # Параметры загрузки моделей
-RESTART = {"device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model"}
+RESTART = {"device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model", "ip_adapter_repo", "ip_adapter_weight"}
 # Параметры, которые в JSON могут быть null
 NULLABLE = {"memory_window": int, "stretch_limit": float, "depth_edge_thresh": float, "sd_padding_mask_crop": int, "debug_dir": str}

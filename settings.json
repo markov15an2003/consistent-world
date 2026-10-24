@@ -34,6 +34,21 @@
     "depth_scale": 1.0,
     "remap_interp": "cubic"
   },
+  "obstacles": {
+    "obstacle_enabled": true,
+    "obstacle_depth": 3.0,
+    "obstacle_strip_margin": 0.25,
+    "obstacle_near_frac": 0.5,
+    "obstacle_min_width_px": 16,
+    "obstacle_depth_jump": 0.3,
+    "obstacle_merge_dist": 0.75,
+    "obstacle_merge_angle": 25.0,
+    "obstacle_confirm_count": 2,
+    "obstacle_player_radius": 0.35,
+    "obstacle_texture_mode": "ip_adapter",
+    "obstacle_texture_px": 128,
+    "obstacle_ip_scale": 0.6
+  },
   "generation": {
     "prompt": "a lush green forest clearing, stylized 3D game, soft light",
     "prompt_suffix": ", sharp focus, highly detailed",
@@ -54,7 +69,9 @@
     "sd_attention_slicing": false,
     "codec_vae_dtype": "float32",
     "depth_model": "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf",
-    "depth_far": 80.0
+    "depth_far": 80.0,
+    "ip_adapter_repo": "h94/IP-Adapter",
+    "ip_adapter_weight": "ip-adapter_sd15.bin"
   },
   "misc": {
     "jpeg_quality": 88,

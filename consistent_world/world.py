@@ -8,6 +8,7 @@ from .config import Config
 from .decoder import PanoramaDecoder
 from .geometry import wrap180
 from .index import SpatialIndex, key_of
+from .obstacles import ObstacleGraph
 from .synth import SectorSynthesizer
 
 
@@ -23,7 +24,9 @@ class World:
         c = self.cfg
         self.index = SpatialIndex() #память мира: ячейка -> {сектор -> латент}
         self.decoder = PanoramaDecoder(c, self.index, self.codec) #собирает кадры из секторов
-        self.synth = SectorSynthesizer(c, self.index, self.decoder, self.generator, self.depth, self.codec) #создаёт новые сектора
+        self.obstacles = ObstacleGraph(c, self.codec) #граф препятствий G_w (не зависит от окна памяти memory_window)
+        self.synth = SectorSynthesizer(c, self.index, self.decoder, self.generator, self.depth, self.codec, self.obstacles) #создаёт новые сектора и пополняет граф препятствий
+        self.blocked = False #последнее движение было остановлено препятствием
         self.x = self.y = 0.0 #позиция игрока на плоскости (мировые единицы)
         self.yaw = 0.0 #направление взгляда, градусы
         self.visits: list = [] #посещённые ячейки по давности (последняя — текущая)
@@ -39,12 +42,19 @@ class World:
         return key_of(self.x, self.y, self.cfg.cell)
 
     #действия
-    """forward = +1 — вперёд, -1 — назад; right = +1 — вправо, -1 — влево"""
+    """
+    forward = +1 — вперёд, -1 — назад; right = +1 — вправо, -1 — влево.
+    Если на пути стоит подтверждённое препятствие, игрок остаётся на месте (self.blocked = True)
+    """
     def move(self, forward: float = 0.0, right: float = 0.0):
         a = math.radians(self.yaw)
         s = self.cfg.step
-        self.x += s * (forward * math.sin(a) + right * math.cos(a))
-        self.y += s * (forward * math.cos(a) - right * math.sin(a))
+        nx = self.x + s * (forward * math.sin(a) + right * math.cos(a))
+        ny = self.y + s * (forward * math.cos(a) - right * math.sin(a))
+        self.blocked = self.cfg.obstacle_enabled and \
+            self.obstacles.blocking_edge((self.x, self.y), (nx, ny)) is not None
+        if not self.blocked:
+            self.x, self.y = nx, ny
 
     """положительный — по часовой стрелке"""
     def turn(self, deg: float):
@@ -97,6 +107,7 @@ class World:
     """Одно действие игры целиком: подвинуться/повернуться -> дозаполнить мир -> собрать кадр"""
     def step(self, forward=0.0, right=0.0, turn=0.0):
         t0 = time.perf_counter()
+        self.blocked = False
         if forward or right:
             self.move(forward, right)
         if turn:
@@ -106,5 +117,7 @@ class World:
         info = {"x": self.x, "y": self.y, "yaw": self.yaw, "key": list(self.key),
                 "generated": gen, "ms_total": (time.perf_counter() - t0) * 1000,
                 "index_kib": self.index.nbytes() / 1024, "sectors": self.index.n_sectors_total(),
-                "cells": len(self.index.keys()), "have": self.index.sector_ids(self.key)}
+                "cells": len(self.index.keys()), "have": self.index.sector_ids(self.key),
+                "blocked": self.blocked, "walls": self.obstacles.export(),
+                "walls_confirmed": len(self.obstacles.confirmed())}
         return frame, info

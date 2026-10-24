@@ -8,8 +8,17 @@ import numpy as np
 class Generator(ABC):
 
     @abstractmethod
-    def inpaint(self, image: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray:
-        """image uint8 [H, W, 3]; mask bool [H, W] -> uint8 [H, W, 3]"""
+    def inpaint(self, image: np.ndarray, mask: np.ndarray, prompt: str, seed: int,
+                reference: np.ndarray | None = None) -> np.ndarray:
+        """
+        image uint8 [H, W, 3]; mask bool [H, W] -> uint8 [H, W, 3]
+        reference — необязательное изображение-образец (текстура препятствия), если supports_reference = True
+        """
+
+    """Может ли генератор использовать reference"""
+    @property
+    def supports_reference(self) -> bool:
+        return False
 
     @abstractmethod
     def seed_image(self, size, seed: int) -> np.ndarray:
@@ -31,6 +40,28 @@ class SDInpainter(Generator):
             self.pipe.enable_attention_slicing() #экономия VRAM, меньше скорость
         self._orig_sched = self.pipe.scheduler
         self._sched_name = "default"
+        self.ip_ready = False #загружен ли IP-Adapter
+        self._load_ip_adapter()
+
+    @property
+    def supports_reference(self):
+        return self.ip_ready
+
+    """
+    Подключает IP-Adapter: текстура препятствия подаётся как визуальное условие (cross-attention по признакам CLIP изображения),
+    чтобы препятствие воспроизводилось с тем же внешним видом. При ошибке загрузки работает режим paste.
+    """
+    def _load_ip_adapter(self):
+        c = self.cfg
+        if not (c.obstacle_enabled and c.obstacle_texture_mode == "ip_adapter"):
+            return
+        try:
+            self.pipe.load_ip_adapter(c.ip_adapter_repo, subfolder="models", weight_name=c.ip_adapter_weight)
+            self.pipe.set_ip_adapter_scale(0.0)
+            self.ip_ready = True
+        except Exception as e:
+            print(f"IP-Adapter не загружен ({type(e).__name__}: {e}); текстура препятствий будет вклеиваться напрямую (paste)",
+                  flush=True)
 
     @property
     def vae(self):
@@ -54,8 +85,8 @@ class SDInpainter(Generator):
         self._sched_name = name
 
 
-    """Достраивает область mask изображения image по тексту prompt"""
-    def inpaint(self, image, mask, prompt, seed):
+    """Достраивает область mask изображения image по тексту prompt, reference - образец текстуры для IP-Adapter"""
+    def inpaint(self, image, mask, prompt, seed, reference=None):
         from PIL import Image
         c = self.cfg
         self._sync_scheduler()
@@ -68,6 +99,13 @@ class SDInpainter(Generator):
                   guidance_scale=c.sd_guidance, strength=c.sd_strength, generator=g)
         if c.sd_padding_mask_crop: #перерисовка вокруг маски в полном разрешении
             kw["padding_mask_crop"] = int(c.sd_padding_mask_crop)
+        if self.ip_ready:
+            #С загруженным адаптером UNet требует изображение на каждом вызове
+            #без референса подаётся серая заглушка с нулевой силой, то есть результат не меняется
+            use = reference is not None
+            ref = reference if use else np.full((224, 224, 3), 127, np.uint8)
+            kw["ip_adapter_image"] = Image.fromarray(np.ascontiguousarray(ref))
+            self.pipe.set_ip_adapter_scale(float(c.obstacle_ip_scale) if use else 0.0)
         return np.array(self.pipe(**kw).images[0])
 
 

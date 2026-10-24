@@ -29,6 +29,7 @@ func _ready() -> void:
 	minimap = Control.new()
 	minimap.position = Vector2(12, 40)
 	minimap.size = Vector2(160, 160)
+	minimap.clip_contents = true ## препятствия вне карты не рисуются
 	minimap.draw.connect(_draw_minimap)
 	add_child(minimap)
 
@@ -92,6 +93,8 @@ func _on_frame(pkt: PackedByteArray) -> void:
 	info_label.text = "поз (%.0f, %.0f)  yaw %.0f°  ячеек %d  секторов %d  %.0f КиБ  | %d мс%s" % [
 		info.x, info.y, info.yaw, info.cells, info.sectors, info.index_kib, info.ms_total,
 		("  (+%d сект.)" % gen.size()) if gen.size() > 0 else ""]
+	if info.get("blocked", false):
+		info_label.text += "  [путь преграждает препятствие]"
 	var notes: Array = info.get("notes", [])
 	if notes.size() > 0:
 		info_label.text += "\n" + " | ".join(notes)
@@ -114,7 +117,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 ## Рисует миникарту
-## зелёные квадраты — посещённые ячейки, белая точка — игрок, жёлтая линия — взгляд
+## зелёные квадраты — посещённые ячейки, белая точка — игрок, жёлтая линия — взгляд,
+## красные отрезки — подтверждённые препятствия (блокируют движение), серые — предварительные
 ## Карта центрирована на игроке, север (+y мира) сверху
 func _draw_minimap() -> void:
 	minimap.draw_rect(Rect2(Vector2.ZERO, minimap.size), Color(0, 0, 0, 0.45))
@@ -127,6 +131,12 @@ func _draw_minimap() -> void:
 	for k in info.get("visited", []):
 		var p := c + (Vector2(k[0], -k[1]) - Vector2(me.x, -me.y)) * px
 		minimap.draw_rect(Rect2(p - Vector2(4, 4), Vector2(8, 8)), Color(0.3, 0.8, 0.4, 0.8))
+	# Препятствия: ребро [x0, y0, x1, y1, подтверждено] в мировых координатах
+	for w in info.get("walls", []):
+		var p0: Vector2 = c + (Vector2(w[0] / cell, -w[1] / cell) - Vector2(me.x, -me.y)) * px
+		var p1: Vector2 = c + (Vector2(w[2] / cell, -w[3] / cell) - Vector2(me.x, -me.y)) * px
+		var col := Color(1.0, 0.25, 0.25) if w[4] == 1 else Color(0.7, 0.7, 0.7, 0.8)
+		minimap.draw_line(p0, p1, col, 3.0)
 	var a := deg_to_rad(info.yaw)
 	var dir := Vector2(sin(a), -cos(a)) * 14.0
 	minimap.draw_circle(c, 4, Color.WHITE)

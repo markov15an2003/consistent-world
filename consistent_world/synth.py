@@ -7,18 +7,48 @@ import cv2
 import numpy as np
 from .depthutil import refine_depth
 from .geometry import forward_warp, intrinsics, world_to_cam
+from .obstacles import detect_obstacles, paste_texture, wall_footprint
 
 
 class SectorSynthesizer:
     
-    def __init__(self, cfg, index, decoder, generator, depth, codec):
+    def __init__(self, cfg, index, decoder, generator, depth, codec, obstacles):
         self.cfg, self.index, self.decoder = cfg, index, decoder
         self.generator, self.depth, self.codec = generator, depth, codec
-        self.n_generated = 0   #сколько секторов уже создано
+        self.obstacles = obstacles #граф препятствий (obstacles.ObstacleGraph)
+        self.n_generated = 0 #сколько секторов уже создано
+        self._warned_ip = False #предупреждение об отсутствии IP-Adapter уже выводилось
 
     """Записывает готовое изображение как сектор без генерации (стартовый кадр мира)"""
     def put_seed(self, key, i, image):
         self.index.put(key, i, self.codec.encode(image))
+        self._observe_obstacles(key, i, image) #препятствия в стартовом кадре тоже попадают в граф
+
+    """Ищет препятствия в готовом секторе по карте глубины и вносит их в граф"""
+    def _observe_obstacles(self, key, i, image) -> dict:
+        cfg = self.cfg
+        if not cfg.obstacle_enabled:
+            return {}
+        size, fov = cfg.sector_size, cfg.sector_fov
+        K = intrinsics(size, fov)
+        depth = refine_depth(self.depth.estimate(image, K), image, cfg) #та же глубина, что используется для переноса пикселей
+        pos = (key[0] * cfg.cell, key[1] * cfg.cell) #камера сектора стоит в центре ячейки
+        found = detect_obstacles(depth, image, K, pos, cfg.center(i), cfg)
+        res = [self.obstacles.observe(o, key) for o in found]
+        return {"found": len(found), "new": sum(r["new"] for r in res), "confirmed_now": sum(r["confirmed_now"] for r in res)}
+
+    """
+    Режим воспроизведения текстуры препятствий с учётом возможностей генератора
+    ip_adapter без загруженного адаптера заменяется прямой вклейкой (paste)
+    """
+    def _texture_mode(self) -> str:
+        mode = self.cfg.obstacle_texture_mode
+        if mode == "ip_adapter" and not getattr(self.generator, "supports_reference", False):
+            if not self._warned_ip:
+                print("IP-Adapter недоступен: текстура препятствий вклеивается напрямую (paste)", flush=True)
+                self._warned_ip = True
+            return "paste"
+        return mode
 
     """Выравнивание цвета и яркости сгенерированного изображения по известным пикселям у границы дыры"""
     def _seam_match(self, fused, gen, mask):
@@ -51,7 +81,7 @@ class SectorSynthesizer:
     3b_gen_matched — ответ после выравнивания цвета; 4_final — итог;
     sources.json — откуда взяты пиксели
     """
-    def _dump(self, key, i, fused, mask, gen_raw, gen, final, srcs):
+    def _dump(self, key, i, fused, mask, gen_raw, gen, final, srcs, wall=None):
         d = self.cfg.debug_dir
         if not d:
             return
@@ -60,6 +90,8 @@ class SectorSynthesizer:
         base = os.path.join(d, f"{self.n_generated:04d}_k{key[0]}_{key[1]}_s{i}")
         w = lambda name, im: cv2.imwrite(f"{base}_{name}.png", cv2.cvtColor(im, cv2.COLOR_RGB2BGR))
         w("1_fused", fused)
+        if wall is not None:
+            cv2.imwrite(f"{base}_2w_wall.png", wall.astype(np.uint8) * 255) #след препятствий, восстанавливаемых в секторе
         if mask is not None:
             cv2.imwrite(f"{base}_2_mask.png", mask.astype(np.uint8) * 255)
             w("3_gen", gen_raw)
@@ -73,7 +105,12 @@ class SectorSynthesizer:
 
         Шаги: (1) собрать то, что уже известно, из секторов этой ячейки и из соседних ячеек;
         (2) слить источники в одно изображение; (3) найти дыры и дорисовать их моделью;
-        (4) выровнять цвет и аккуратно вклеить результат; (5) закодировать и записать.
+        (4) выровнять цвет и аккуратно вклеить результат; (5) закодировать и записать;
+        (6) найти препятствия в готовом секторе и внести их в граф.
+
+        Если отрезок от создаваемой ячейки до соседа пересекает подтверждённое препятствие, вид соседа был бы
+        получен сквозь стену. Тогда пиксели соседа в том месте, где в кадре должно быть препятствие, отбрасываются,
+        а препятствие восстанавливается по сохранённым данным графа.
     """
     def synthesize(self, key, i) -> dict:
         t0 = time.perf_counter()
@@ -84,6 +121,8 @@ class SectorSynthesizer:
         num = np.zeros((H, W, 3), np.float32) # накопитель - сумма (цвет * вес) по источникам
         den = np.zeros((H, W), np.float32) # накопитель - сумма весов
         srcs = [] # описание использованных источников
+        pos = (key[0] * cfg.cell, key[1] * cfg.cell) #позиция камеры создаваемого сектора
+        walls = {} # id ребра -> (маска следа, четырёхугольник, (s0, s1)); препятствия, которые нужно восстановить
 
         # Источник 1: уже существующие сектора этой же ячейки (поворот к нужному направлению)
         cell_rgb, cell_valid = self.decoder.render(key, yaw, fov, size)
@@ -112,6 +151,14 @@ class SectorSynthesizer:
                                              edge_thresh=cfg.depth_edge_thresh,
                                              edge_dilate=cfg.depth_edge_dilate)
             w_valid &= ~cell_valid # там, где свои сектора, соседей не берём
+            if cfg.obstacle_enabled:
+                # Отбрасывание пикселей на месте подтверждённого препятствия
+                npos = (nkey[0] * cfg.cell, nkey[1] * cfg.cell)
+                for e in self.obstacles.crossing(pos, npos):
+                    if e.id not in walls:
+                        walls[e.id] = wall_footprint(self.obstacles, e, pos, yaw, K, size)
+                    if walls[e.id] is not None:
+                        w_valid &= ~walls[e.id][0]
             if not w_valid.any():
                 continue
             alpha = math.exp(-dist) #вес соседа - чем ближе, тем больше доверие
@@ -130,8 +177,32 @@ class SectorSynthesizer:
             sharp = np.clip(fused.astype(np.float32) + cfg.context_sharpen * (fused - blur), 0, 255)
             fused[known] = np.rint(sharp[known]).astype(np.uint8)
 
+        # Восстановление препятствия
+        wall_hole = np.zeros((H, W), bool)
+        ref_img = None #образец текстуры для IP-Adapter
+        ring = np.zeros((H, W), bool) #граница вклеенных текстур, SD должен сгладить шов
+        if walls:
+            mode, best_area = self._texture_mode(), 0
+            for eid, fp in walls.items():
+                if fp is None:
+                    continue
+                region = fp[0] & ~known
+                if not region.any():
+                    continue
+                wall_hole |= region
+                e = self.obstacles.edges[eid]
+                tex = self.obstacles.texture_image(e) #D_VAE(L_wall)
+                if tex is not None and mode == "paste":
+                    paste_texture(fused, region, tex, fp[1], fp[2])
+                    known |= region
+                    ring |= cv2.morphologyEx(fp[0].astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).astype(bool)
+                elif tex is not None and mode == "ip_adapter" and region.sum() > best_area:
+                    ref_img, best_area = tex, int(region.sum())
+                srcs.append({"type": "wall", "edge": eid, "cnt": e.cnt, "mode": mode if tex is not None else "geometry",
+                             "coverage": float(region.mean())})
+
         # Дыры и inpainting
-        hole = ~known #пиксели, которых не знает ни один источник
+        hole = ~known | ring #пиксели, которых не знает ни один источник (и шов вклеенных препятствий)
         gen = gen_raw = mask = None
         if hole.any():
             # Маска inpainting = дыры, расширенные на hole_dilate_px
@@ -142,9 +213,9 @@ class SectorSynthesizer:
                 seed = cfg.seed
             else:
                 seed = cfg.seed + 7919 * self.n_generated + 31 * i
-            gen_raw = self.generator.inpaint(fused, mask, cfg.prompt, seed) #вызов SD на сектор
+            gen_raw = self.generator.inpaint(fused, mask, cfg.prompt, seed, reference=ref_img) #вызов SD на сектор
             gen = self._seam_match(fused, gen_raw, mask) #выравнивание цвета на шве
-            # Внутри маски берём результат модели, снаружи — известные пиксели, на границе — переход шириной feather_px
+            # Внутри маски берём результат модели, снаружи - известные пиксели, на границе - переход шириной feather_px
             fb = 2 * cfg.feather_px + 1
             soft = np.maximum(mask.astype(np.float32),
                               cv2.GaussianBlur(mask.astype(np.float32), (fb, fb), 0))
@@ -153,8 +224,11 @@ class SectorSynthesizer:
             final = fused # дыр нет - сектор целиком собран из известного
 
         # Запись
-        self._dump(key, i, fused, mask, gen_raw, gen, final, srcs)
+        self._dump(key, i, fused, mask, gen_raw, gen, final, srcs, wall_hole if walls else None)
         self.index.put(key, i, self.codec.encode(final))  #кодируем VAE и записываем
         self.n_generated += 1
-        return {"key": list(key), "sector": i, "sources": srcs,
+
+        # Препятствия в готовом секторе
+        obs = self._observe_obstacles(key, i, final)
+        return {"key": list(key), "sector": i, "sources": srcs, "obstacles": obs,
                 "hole_frac": float(hole.mean()), "ms": (time.perf_counter() - t0) * 1000}
