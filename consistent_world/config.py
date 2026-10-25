@@ -151,6 +151,18 @@ SECTIONS = {
 # Параметры, определяющие устройство хранимых секторов
 STRUCTURAL = {"cell", "n_sectors", "sector_fov", "sector_width", "sector_height"}
 # Параметры загрузки моделей
-RESTART = {"device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model", "ip_adapter_repo", "ip_adapter_weight"}
+RESTART = {"device", "sd_model", "sd_dtype", "sd_attention_slicing", "codec_vae_dtype", "depth_model",
+           "ip_adapter_repo", "ip_adapter_weight"}
 # Параметры, которые в JSON могут быть null
 NULLABLE = {"memory_window": int, "stretch_limit": float, "depth_edge_thresh": float, "sd_padding_mask_crop": int, "debug_dir": str}
+
+# Параметры с фиксированным набором значений (в клиенте показываются выпадающим списком)
+CHOICES = {
+    "remap_interp": ["linear", "cubic", "lanczos"],
+    "seed_mode": ["per_call", "fixed"],
+    "sd_scheduler": ["default", "euler_a", "dpmpp_2m", "ddim", "unipc"],
+    "sd_dtype": ["float16", "float32"],
+    "codec_vae_dtype": ["float16", "float32"],
+    "device": ["cuda", "cpu"],
+    "obstacle_texture_mode": ["ip_adapter", "paste", "none"],
+}

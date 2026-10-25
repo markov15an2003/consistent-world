@@ -1,6 +1,7 @@
 from __future__ import annotations
-import dataclasses, difflib, json, os
-from .config import Config, SECTIONS, STRUCTURAL, RESTART, NULLABLE
+import dataclasses, difflib, json, os, re
+from pathlib import Path
+from .config import Config, SECTIONS, STRUCTURAL, RESTART, NULLABLE, CHOICES
 
 
 def _coerce(name: str, default, v):
@@ -44,6 +45,124 @@ def load(path: str) -> Config:
     cfg.validate()
     return cfg
 
+"""Сообщения пользователю о применённых изменениях"""
+def _notes(changed: list, reset_done: bool = False) -> list:
+    notes = [f"настройки обновлены: {', '.join(changed)}"]
+    if reset_done:
+        notes.append("изменена геометрия панорамы - мир сброшен")
+    if RESTART & set(changed):
+        notes.append("параметры моделей применятся после перезапуска сервера: " + ", ".join(sorted(RESTART & set(changed))))
+    return notes
+
+# Редактирование настроек из клиента
+
+_DESC_CACHE: dict | None = None
+
+
+def descriptions() -> dict:
+    global _DESC_CACHE
+    if _DESC_CACHE is None:
+        out = {}
+        try:
+            text = (Path(__file__).resolve().parent.parent / "SETTINGS.md").read_text(encoding="utf-8")
+            for line in text.splitlines():
+                if not line.startswith("|"):
+                    continue
+                cells = line.strip().strip("|").split("|", 2)
+                m = re.match(r"\s*`(\w+)`", cells[0]) if len(cells) == 3 else None
+                if m:
+                    out[m.group(1)] = cells[2].strip().replace("\\|", "|").replace("`", "")
+        except OSError:
+            pass
+        _DESC_CACHE = out
+    return _DESC_CACHE
+
+
+"""Тип параметра для клиента"""
+def _param_type(name: str) -> str: 
+    if name in CHOICES:
+        return "choice"
+    if name in NULLABLE:
+        return {int: "int", float: "float", str: "str"}[NULLABLE[name]]
+    d = getattr(Config(), name)
+    return "bool" if isinstance(d, bool) else "int" if isinstance(d, int) else "float" if isinstance(d, float) else "str"
+
+
+"""Описание всех параметров с текущими значениями"""
+def schema(cfg: Config) -> dict:
+    defaults, desc = Config(), descriptions()
+    sections = []
+    for sec, names in SECTIONS.items():
+        params = [{"name": n, "type": _param_type(n), "value": getattr(cfg, n), "default": getattr(defaults, n),
+                   "nullable": n in NULLABLE, "choices": CHOICES.get(n), "desc": desc.get(n, ""),
+                   "reset": n in STRUCTURAL, "restart": n in RESTART} for n in names]
+        sections.append({"name": sec, "params": params})
+    return {"sections": sections}
+
+
+"""Приводит значение из клиента к типу параметра"""
+def _coerce_strict(name: str, v):
+    if v is None:
+        if name in NULLABLE:
+            return None
+        raise ValueError("значение не может быть пустым")
+    t = _param_type(name)
+    if t == "bool":
+        if not isinstance(v, bool):
+            raise ValueError("ожидается true/false")
+        return v
+    if t == "int":
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not v.is_integer()):
+            raise ValueError("ожидается целое число")
+        return int(v)
+    if t == "float":
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError("ожидается число")
+        return float(v)
+    if not isinstance(v, str):
+        raise ValueError("ожидается строка")
+    if t == "choice" and v not in CHOICES[name]:
+        raise ValueError(f"допустимы: {', '.join(CHOICES[name])}")
+    return v
+
+
+def apply_changes(cfg: Config, changes: dict) -> list:
+    if not isinstance(changes, dict):
+        raise ValueError("changes должен быть объектом {параметр: значение}")
+    valid = {k for keys in SECTIONS.values() for k in keys}
+    cand = dataclasses.replace(cfg)
+    for k, v in changes.items():
+        if k not in valid:
+            raise ValueError(f"неизвестный параметр '{k}'")
+        try:
+            setattr(cand, k, _coerce_strict(k, v))
+        except ValueError as e:
+            raise ValueError(f"параметр '{k}': {e}") from None
+    try:
+        cand.validate()
+    except AssertionError as e:
+        raise ValueError(str(e) or "недопустимое сочетание значений") from None
+    changed = [k for k in changes if getattr(cand, k) != getattr(cfg, k)]
+    for k in changed:
+        setattr(cfg, k, getattr(cand, k))
+    return changed
+
+
+def save_changes(path: str, cfg: Config, changed: list) -> None:
+    data = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    section_of = {k: sec for sec, keys in SECTIONS.items() for k in keys}
+    for k in changed:
+        data.setdefault(section_of[k], {})[k] = getattr(cfg, k)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+# Наблюдатель
 
 class SettingsWatcher:
 
@@ -70,12 +189,9 @@ class SettingsWatcher:
             return []
         for k in changed:
             setattr(self.cfg, k, getattr(new, k))
-        notes = [f"настройки обновлены: {', '.join(changed)}"]
-        if STRUCTURAL & set(changed) and world is not None:
+        reset = bool(STRUCTURAL & set(changed)) and world is not None
+        if reset:
             world.reset()
-            notes.append("изменена геометрия панорамы - мир сброшен")
-        if RESTART & set(changed):
-            notes.append("параметры моделей применятся после перезапуска сервера: "
-                         + ", ".join(sorted(RESTART & set(changed))))
+        notes = _notes(changed, reset)
         print("; ".join(notes), flush=True)
         return notes

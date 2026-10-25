@@ -1,0 +1,1 @@
+python -m server.server --settings settings.json 

@@ -5,10 +5,10 @@
     "n_sectors": 6,
     "sector_fov": 100.0,
     "view_hfov": 90.0,
-    "sector_width": 512,
+    "sector_width": 384,
     "sector_height": 384,
-    "view_width": 640,
-    "view_height": 480
+    "view_width": 480,
+    "view_height": 360
   },
   "memory": {
     "memory_window": null,

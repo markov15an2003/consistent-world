@@ -18,11 +18,12 @@ WebSocket-сервер: принимает команды клиента (Godot)
 """
 
 from __future__ import annotations
-import argparse, asyncio, json, struct
+import argparse, asyncio, json, os, struct
 import cv2
 import websockets
 from consistent_world.factory import build_world
-from consistent_world.settings import SettingsWatcher, load
+from consistent_world.settings import SettingsWatcher, _notes, apply_changes, load, save_changes, schema
+from consistent_world.config import STRUCTURAL
 
 
 """
@@ -71,6 +72,28 @@ async def main_async(a):
                     kw = {"forward": float(msg.get("forward", 0)), "right": float(msg.get("right", 0))}
                 elif cmd == "turn":
                     kw = {"turn": float(msg.get("deg", 0))}
+                elif cmd == "get_settings":
+                    await ws.send(json.dumps({"settings": schema(cfg), "frame_follows": False}))
+                    continue
+                elif cmd == "set_settings":
+                    try:
+                        changed = apply_changes(cfg, msg.get("changes", {}))
+                    except ValueError as e:
+                        await ws.send(json.dumps({"error": f"настройки не применены: {e}"}))
+                        continue
+                    if changed:
+                        notes = list(notes) + _notes(changed, bool(STRUCTURAL & set(changed)))
+                        print("; ".join(notes), flush=True)
+                        if msg.get("save", True):
+                            try:
+                                save_changes(a.settings, cfg, changed)
+                                watcher.mtime = os.path.getmtime(a.settings)
+                            except (OSError, ValueError) as e:
+                                notes.append(f"в {a.settings} сохранить не удалось: {e}")
+                        if STRUCTURAL & set(changed):
+                            await asyncio.to_thread(world.reset)
+                    await ws.send(json.dumps({"settings": schema(cfg), "frame_follows": True}))
+                    kw = {}
                 else:
                     kw = {}
                 await ws.send(json.dumps({"status": "working"}))
