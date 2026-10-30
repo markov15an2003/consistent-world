@@ -9,6 +9,33 @@ from .depthutil import refine_depth
 from .geometry import forward_warp, intrinsics, world_to_cam
 from .obstacles import detect_obstacles, paste_texture, wall_footprint
 
+def smooth_seams(fused: np.ndarray, labels: np.ndarray, px: int) -> np.ndarray:
+    """
+    Сглаживает изображение вдоль границ между источниками (режим слияния nearest).
+
+    labels — номер источника каждого пикселя (0 — пиксель не известен ни одному источнику).
+    Граница — пиксели, рядом с которыми есть известный пиксель другого источника.
+    В полосе шириной px по обе стороны от неё результат плавно переходит к размытому варианту.
+    """
+    if px <= 0:
+        return fused
+    k3 = np.ones((3, 3), np.uint8)
+    known = labels > 0
+    hi = cv2.dilate(labels, k3) #наибольший номер источника в окрестности (неизвестные = 0)
+    lo = cv2.erode(np.where(known, labels, 255).astype(np.uint8), k3) #наименьший номер (неизвестные = 255)
+    seam = known & (hi != lo) #рядом есть известный пиксель другого источника
+    if not seam.any():
+        return fused
+    dist = cv2.distanceTransform((~seam).astype(np.uint8), cv2.DIST_L2, 3) #расстояние до границы
+    w = np.clip(1.0 - dist / float(px), 0.0, 1.0)[..., None] * known[..., None] #1 на границе, 0 за её полосой
+    sigma = max(1.0, px / 2.0)
+    kf = known.astype(np.float32)
+    num = cv2.GaussianBlur(fused.astype(np.float32) * kf[..., None], (0, 0), sigma)
+    den = np.maximum(cv2.GaussianBlur(kf, (0, 0), sigma), 1e-3)[..., None]
+    out = fused.astype(np.float32) * (1.0 - w) + (num / den) * w
+    res = fused.copy()
+    res[known] = np.clip(np.rint(out[known]), 0, 255).astype(np.uint8)
+    return res
 
 class SectorSynthesizer:
     
@@ -120,6 +147,7 @@ class SectorSynthesizer:
         K = intrinsics(size, fov) #параметры камеры (фокус, главная точка)
         num = np.zeros((H, W, 3), np.float32) # накопитель - сумма (цвет * вес) по источникам
         den = np.zeros((H, W), np.float32) # накопитель - сумма весов
+        labels = np.zeros((H, W), np.uint8) # номер источника каждого пикселя (режим nearest), 1 - свои сектора, 2.. - соседи
         srcs = [] # описание использованных источников
         pos = (key[0] * cfg.cell, key[1] * cfg.cell) #позиция камеры создаваемого сектора
         walls = {} # id ребра -> (маска следа, четырёхугольник, (s0, s1)); препятствия, которые нужно восстановить
@@ -129,12 +157,16 @@ class SectorSynthesizer:
         if cell_valid.any():
             num[cell_valid] += cell_rgb[cell_valid]
             den[cell_valid] += 1.0 #вес 1 - свои сектора надёжнее всех остальных
+            labels[cell_valid] = 1
             srcs.append({"type": "cell", "coverage": float(cell_valid.mean())})
 
         # Источник 2: соседние посещённые ячейки (перенос по глубине при сдвиге камеры)
         used = 0
+        nearest = cfg.fusion_mode == "nearest"
         for nkey, dist in self.index.neighbors(key, cfg.check_length / cfg.cell): #ближайшие первыми
             if used >= cfg.max_sources: #берём не более m соседей
+                break
+            if nearest and (den > 0).all(): #всё уже закрыто ближайшими источниками, остальные соседи ничего не добавят
                 break
             # Вид соседа в том же yaw и с теми же параметрами камеры, что у создаваемого сектора
             s_rgb, s_valid = self.decoder.render(nkey, yaw, fov, size)
@@ -161,17 +193,29 @@ class SectorSynthesizer:
                         w_valid &= ~walls[e.id][0]
             if not w_valid.any():
                 continue
-            alpha = math.exp(-dist) #вес соседа - чем ближе, тем больше доверие
-            num[w_valid] += w_rgb[w_valid].astype(np.float32) * alpha
-            den[w_valid] += alpha
-            srcs.append({"type": "neighbor", "key": list(nkey), "dist_cells": dist,
-                         "coverage": float(w_valid.mean())})
+            if nearest:
+                # Каждый пиксель берётся от ближайшего источника, у которого он есть
+                take = w_valid & (den == 0)
+                if not take.any():
+                    continue
+                num[take] += w_rgb[take].astype(np.float32)
+                den[take] += 1.0
+                labels[take] = used + 2
+                srcs.append({"type": "neighbor", "key": list(nkey), "dist_cells": dist,
+                             "coverage": float(take.mean()), "overlap_dropped": float((w_valid & ~take).mean())})
+            else:
+                alpha = math.exp(-dist) #вес соседа - чем ближе, тем больше доверие
+                num[w_valid] += w_rgb[w_valid].astype(np.float32) * alpha
+                den[w_valid] += alpha
+                srcs.append({"type": "neighbor", "key": list(nkey), "dist_cells": dist, "coverage": float(w_valid.mean())})
             used += 1
 
         #  Слияние (усреднение источников с их весами)
         known = den > 0 #пиксели, у которых хотя бы один источник
         fused = np.zeros((H, W, 3), np.uint8) #слитое изображение (в дырах чёрное)
         fused[known] = np.rint(num[known] / den[known, None]).astype(np.uint8)
+        if nearest:
+            fused = smooth_seams(fused, labels, cfg.fusion_seam_px) #смешивание только вдоль границ между источниками
         if cfg.context_sharpen > 0 and known.any():
             blur = cv2.GaussianBlur(fused, (0, 0), 1.2).astype(np.float32)
             sharp = np.clip(fused.astype(np.float32) + cfg.context_sharpen * (fused - blur), 0, 255)

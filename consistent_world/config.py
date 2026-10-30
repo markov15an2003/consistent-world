@@ -25,6 +25,8 @@ class Config:
     check_length: float = 2.0 #CHECK_length - радиус поиска соседей
     max_sources: int = 3 #m - максимум соседних ячеек-источников
     min_source_coverage: float = 0.15 #источник с меньшей долей валидных пикселей пропускается
+    fusion_mode: str = "nearest" # nearest | average - как сливать виды соседей, перекрывающие одни и те же пиксели
+    fusion_seam_px: int = 6 #полуширина полосы сглаживания на границе между источниками (когда nearest)
     hole_dilate_px: int = 12 #расширение маски дыр - полоса, перегенерируемая у стыка
     feather_px: int = 16 #размытие границы
     cover_margin_deg: float = 5.0 #запас у края сектора при проверке покрытия
@@ -135,7 +137,7 @@ class Config:
 SECTIONS = {
     "world": ["cell", "step", "n_sectors", "sector_fov", "view_hfov", "sector_width", "sector_height", "view_width", "view_height"],
     "memory": ["memory_window", "decode_cache"],
-    "neighbors": ["check_length", "max_sources", "min_source_coverage", "hole_dilate_px", "feather_px",
+    "neighbors": ["check_length", "max_sources", "min_source_coverage", "fusion_mode", "fusion_seam_px", "hole_dilate_px", "feather_px",
                   "cover_margin_deg", "seam_color_match", "seam_color_sigma", "seam_color_falloff"],
     "warp": ["stretch_limit", "depth_edge_thresh", "depth_edge_dilate", "depth_guided_radius", "depth_guided_eps", "depth_scale", "remap_interp"],
     "obstacles": ["obstacle_enabled", "obstacle_depth", "obstacle_strip_margin", "obstacle_near_frac", "obstacle_min_width_px",
@@ -158,6 +160,7 @@ NULLABLE = {"memory_window": int, "stretch_limit": float, "depth_edge_thresh": f
 
 # Параметры с фиксированным набором значений (в клиенте показываются выпадающим списком)
 CHOICES = {
+    "fusion_mode": ["nearest", "average"],
     "remap_interp": ["linear", "cubic", "lanczos"],
     "seed_mode": ["per_call", "fixed"],
     "sd_scheduler": ["default", "euler_a", "dpmpp_2m", "ddim", "unipc"],
