@@ -148,6 +148,24 @@ def apply_changes(cfg: Config, changes: dict) -> list:
     return changed
 
 
+SEED_MAX = 2**32 - 1
+PROMPT_MAX = 1000
+
+"""Проверяет и применяет промпт и сид нового мира. Возвращает список изменившихся параметров (может быть пустым)"""
+def apply_world_params(cfg: Config, prompt, seed) -> list:
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("промпт не может быть пустым")
+    prompt = prompt.strip()
+    if len(prompt) > PROMPT_MAX:
+        raise ValueError(f"промпт длиннее {PROMPT_MAX} символов")
+    if isinstance(seed, bool) or not isinstance(seed, (int, float)) or (isinstance(seed, float) and not seed.is_integer()):
+        raise ValueError("сид должен быть целым числом")
+    seed = int(seed)
+    if not 0 <= seed <= SEED_MAX:
+        raise ValueError(f"сид должен быть от 0 до {SEED_MAX}")
+    return apply_changes(cfg, {"prompt": prompt, "seed": seed})
+
+
 def save_changes(path: str, cfg: Config, changed: list) -> None:
     data = {}
     if os.path.exists(path):
