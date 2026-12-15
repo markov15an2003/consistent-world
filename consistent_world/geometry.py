@@ -68,7 +68,8 @@ edge_thresh - пиксели на границах глубины, исключ�
 edge_dilate - на сколько пикселей расширить маску границ глубины
 """
 def forward_warp(rgb, depth, K, t_cam, src_valid=None, min_z: float = 0.05,
-                 stretch_limit=None, edge_thresh=None, edge_dilate: int = 1):
+                 stretch_limit=None, edge_thresh=None, edge_dilate: int = 1,
+                 resample: str = "splat", interp: int = cv2.INTER_CUBIC):
     f, cx, cy = K
     H, W = depth.shape
     v, u = np.mgrid[0:H, 0:W].astype(np.float32) #координаты всех пикселей источника
@@ -135,4 +136,21 @@ def forward_warp(rgb, depth, K, t_cam, src_valid=None, min_z: float = 0.05,
     uf, vf = np.floor(un).astype(np.int64), np.floor(vn).astype(np.int64)
     splat(np.concatenate([uf, uf + 1, uf, uf + 1]), np.concatenate([vf, vf, vf + 1, vf + 1]),
           np.tile(Zi, 4), np.tile(idx, 4))
+
+    if resample == "remap" and valid.any():
+        # Цвет пересэмплируется с интерполяцией. Пиксель, скопированный методом ближайшего соседа, при дробном сдвиге получает значение соседнего пикселя источника.
+        # Для каждого целевого пикселя по его глубине od вычисляется точка источника и цвет берётся из неё интерполяцией
+        vt, ut = np.mgrid[0:H, 0:W].astype(np.float32)
+        Zt = np.where(valid, od, 1.0).astype(np.float32)
+        Zsrc = Zt + t_cam[2] #глубина той же точки в камере источника
+        good_z = valid & (Zsrc > min_z)
+        Zsrc = np.where(good_z, Zsrc, 1.0)
+        mx = f * ((ut - cx) * Zt / f + t_cam[0]) / Zsrc + cx #координаты точки в источнике
+        my = f * ((vt - cy) * Zt / f + t_cam[1]) / Zsrc + cy
+        res = cv2.remap(rgb, mx, my, interp, borderMode=cv2.BORDER_REPLICATE)
+        # Интерполяция допустима, только если в ней не участвуют отброшенные пиксели (края глубины, дыры источника, растянутые области)
+        okf = cv2.remap(ok.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+        use = good_z & (okf > 0.999)
+        out[use] = res[use]
+        
     return out, valid, od

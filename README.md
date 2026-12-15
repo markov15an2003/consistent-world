@@ -29,6 +29,7 @@ python -m server.server --settings settings.json
 | `server/server.py` | WebSocket-сервер: принимает команды, возвращает кадр |
 | `consistent_world/world.py` | состояние игрока, политика памяти, один шаг игры |
 | `consistent_world/synth.py` | создание нового сектора: источники, слияние, inpainting, запись |
+| `consistent_world/seam.py` | сшивка источников: graph-cut шов, маска шва M_seam, пуассоновское смешивание |
 | `consistent_world/decoder.py` | кадр под любым углом из сохранённых секторов |
 | `consistent_world/index.py` | память: ячейка → {сектор → латент} |
 | `consistent_world/geometry.py` | поворот и перенос при сдвиге камеры |

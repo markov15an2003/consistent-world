@@ -1,5 +1,7 @@
 numpy
 opencv-python-headless
+scipy
+PyMaxflow
 pillow
 websockets>=12
 # (выберите сборку torch по версии CUDA в nvidia-smi; мастер подбора — pytorch.org/get-started/locally)

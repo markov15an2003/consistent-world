@@ -6,8 +6,11 @@ import time
 import cv2
 import numpy as np
 from .depthutil import refine_depth
+from .decoder import _INTERP
 from .geometry import forward_warp, intrinsics, world_to_cam
 from .obstacles import detect_obstacles, paste_texture, wall_footprint
+from .seam import available as graphcut_available, fuse_graphcut, poisson_seam_blend, seam_pixels
+
 
 def smooth_seams(fused: np.ndarray, labels: np.ndarray, px: int) -> np.ndarray:
     """
@@ -77,6 +80,16 @@ class SectorSynthesizer:
             return "paste"
         return mode
 
+    """Режим слияния с учётом возможностей окружения (graphcut без PyMaxflow заменяется на nearest)"""
+    def _fusion_mode(self) -> str:
+        mode = self.cfg.fusion_mode
+        if mode == "graphcut" and not graphcut_available():
+            if not self._warned_gc:
+                print("PyMaxflow не установлен: режим graphcut заменён на nearest (pip install PyMaxflow)", flush=True)
+                self._warned_gc = True
+            return "nearest"
+        return mode
+
     """Выравнивание цвета и яркости сгенерированного изображения по известным пикселям у границы дыры"""
     def _seam_match(self, fused, gen, mask):
         c = self.cfg
@@ -108,7 +121,7 @@ class SectorSynthesizer:
     3b_gen_matched — ответ после выравнивания цвета; 4_final — итог;
     sources.json — откуда взяты пиксели
     """
-    def _dump(self, key, i, fused, mask, gen_raw, gen, final, srcs, wall=None):
+    def _dump(self, key, i, fused, mask, gen_raw, gen, final, srcs, wall=None, seam=None):
         d = self.cfg.debug_dir
         if not d:
             return
@@ -119,6 +132,8 @@ class SectorSynthesizer:
         w("1_fused", fused)
         if wall is not None:
             cv2.imwrite(f"{base}_2w_wall.png", wall.astype(np.uint8) * 255) #след препятствий, восстанавливаемых в секторе
+        if seam is not None:
+            cv2.imwrite(f"{base}_2s_seam.png", seam.astype(np.uint8) * 255) #маска шва M_seam (graph-cut)
         if mask is not None:
             cv2.imwrite(f"{base}_2_mask.png", mask.astype(np.uint8) * 255)
             w("3_gen", gen_raw)
@@ -151,6 +166,9 @@ class SectorSynthesizer:
         srcs = [] # описание использованных источников
         pos = (key[0] * cfg.cell, key[1] * cfg.cell) #позиция камеры создаваемого сектора
         walls = {} # id ребра -> (маска следа, четырёхугольник, (s0, s1)); препятствия, которые нужно восстановить
+        fmode = self._fusion_mode()
+        nearest, gcut = fmode == "nearest", fmode == "graphcut"
+        gc_sources = [] # источники для graph-cut: rgb, valid, fixed (нельзя менять), rank (удалённость, 0 - ближайший)
 
         # Источник 1: уже существующие сектора этой же ячейки (поворот к нужному направлению)
         cell_rgb, cell_valid = self.decoder.render(key, yaw, fov, size)
@@ -158,15 +176,18 @@ class SectorSynthesizer:
             num[cell_valid] += cell_rgb[cell_valid]
             den[cell_valid] += 1.0 #вес 1 - свои сектора надёжнее всех остальных
             labels[cell_valid] = 1
+            gc_sources.append({"rgb": cell_rgb, "valid": cell_valid, "fixed": True, "rank": 0.0}) #пиксели своих секторов разрез не трогает
             srcs.append({"type": "cell", "coverage": float(cell_valid.mean())})
 
         # Источник 2: соседние посещённые ячейки (перенос по глубине при сдвиге камеры)
         used = 0
-        nearest = cfg.fusion_mode == "nearest"
+        max_dist = max(cfg.check_length / cfg.cell, 1e-6) #дальше этого расстояния соседей не ищем (в ячейках)
         for nkey, dist in self.index.neighbors(key, cfg.check_length / cfg.cell): #ближайшие первыми
             if used >= cfg.max_sources: #берём не более m соседей
                 break
             if nearest and (den > 0).all(): #всё уже закрыто ближайшими источниками, остальные соседи ничего не добавят
+                break
+            if gcut and cell_valid.all(): #сектор целиком собран из своих секторов
                 break
             # Вид соседа в том же yaw и с теми же параметрами камеры, что у создаваемого сектора
             s_rgb, s_valid = self.decoder.render(nkey, yaw, fov, size)
@@ -193,7 +214,11 @@ class SectorSynthesizer:
                         w_valid &= ~walls[e.id][0]
             if not w_valid.any():
                 continue
-            if nearest:
+            if gcut:
+                # Пиксели, видимые нескольким соседям, распределит разрез минимальной стоимости (ниже)
+                gc_sources.append({"rgb": w_rgb, "valid": w_valid, "fixed": False, "rank": min(dist / max_dist, 1.0)})
+                srcs.append({"type": "neighbor", "key": list(nkey), "dist_cells": dist, "coverage": float(w_valid.mean())})
+            elif nearest:
                 # Каждый пиксель берётся от ближайшего источника, у которого он есть
                 take = w_valid & (den == 0)
                 if not take.any():
@@ -210,12 +235,29 @@ class SectorSynthesizer:
                 srcs.append({"type": "neighbor", "key": list(nkey), "dist_cells": dist, "coverage": float(w_valid.mean())})
             used += 1
 
-        #  Слияние (усреднение источников с их весами)
-        known = den > 0 #пиксели, у которых хотя бы один источник
-        fused = np.zeros((H, W, 3), np.uint8) #слитое изображение (в дырах чёрное)
-        fused[known] = np.rint(num[known] / den[known, None]).astype(np.uint8)
-        if nearest:
-            fused = smooth_seams(fused, labels, cfg.fusion_seam_px) #смешивание только вдоль границ между источниками
+        #  Слияние источников
+        seam_band = None #маска шва M_seam (только graphcut)
+        if gcut and gc_sources:
+            # Этап 1: граница между источниками - минимальный разрез графа пикселей
+            fused, gc_labels, gc_ext, gc_info = fuse_graphcut(gc_sources, cfg)
+            known = gc_labels > 0 #пиксели, у которых хотя бы один источник
+            srcs.append(gc_info)
+            # Этап 3 (выполняется до inpainting, чтобы SD видел контекст без перепадов освещения): пуассоновское смешивание у швов
+            if cfg.poisson_band_px > 0:
+                fused = poisson_seam_blend(fused, gc_labels, gc_ext, cell_valid, cfg.poisson_band_px)
+            # Этап 2: полоса вдоль шва - маска M_seam, которая будет перерисована inpainting-ом
+            if cfg.graphcut_seam_px > 0:
+                line = seam_pixels(gc_labels)
+                if line.any():
+                    k = 2 * cfg.graphcut_seam_px + 1
+                    seam_band = cv2.dilate(line.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+        else:
+            # Усреднение источников с их весами
+            known = den > 0 #пиксели, у которых хотя бы один источник
+            fused = np.zeros((H, W, 3), np.uint8) #слитое изображение (в дырах чёрное)
+            fused[known] = np.rint(num[known] / den[known, None]).astype(np.uint8)
+            if nearest:
+                fused = smooth_seams(fused, labels, cfg.fusion_seam_px) #смешивание только вдоль границ между источниками
         if cfg.context_sharpen > 0 and known.any():
             blur = cv2.GaussianBlur(fused, (0, 0), 1.2).astype(np.float32)
             sharp = np.clip(fused.astype(np.float32) + cfg.context_sharpen * (fused - blur), 0, 255)
@@ -248,10 +290,13 @@ class SectorSynthesizer:
         # Дыры и inpainting
         hole = ~known | ring #пиксели, которых не знает ни один источник (и шов вклеенных препятствий)
         gen = gen_raw = mask = None
-        if hole.any():
-            # Маска inpainting = дыры, расширенные на hole_dilate_px
-            k = 2 * cfg.hole_dilate_px + 1
-            mask = cv2.dilate(hole.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+        # Маска inpainting = дыры, расширенные на hole_dilate_px, и полоса шва M_seam (graphcut)
+        k = 2 * cfg.hole_dilate_px + 1
+        full = cv2.dilate(hole.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool) if hole.any() else np.zeros_like(hole)
+        if seam_band is not None:
+            full |= seam_band
+        if full.any():
+            mask = full
             # Seed либо один и тот же, либо разный для каждого сектора (чтобы они не повторяли друг друга)
             if cfg.seed_mode == "fixed":
                 seed = cfg.seed
@@ -268,11 +313,12 @@ class SectorSynthesizer:
             final = fused # дыр нет - сектор целиком собран из известного
 
         # Запись
-        self._dump(key, i, fused, mask, gen_raw, gen, final, srcs, wall_hole if walls else None)
+        self._dump(key, i, fused, mask, gen_raw, gen, final, srcs, wall_hole if walls else None, seam_band)
         self.index.put(key, i, self.codec.encode(final))  #кодируем VAE и записываем
         self.n_generated += 1
 
         # Препятствия в готовом секторе
         obs = self._observe_obstacles(key, i, final)
         return {"key": list(key), "sector": i, "sources": srcs, "obstacles": obs,
-                "hole_frac": float(hole.mean()), "ms": (time.perf_counter() - t0) * 1000}
+                "hole_frac": float(hole.mean()), "seam_frac": float(seam_band.mean()) if seam_band is not None else 0.0,
+                "ms": (time.perf_counter() - t0) * 1000}

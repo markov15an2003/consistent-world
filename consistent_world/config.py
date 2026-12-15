@@ -27,6 +27,11 @@ class Config:
     min_source_coverage: float = 0.15 #источник с меньшей долей валидных пикселей пропускается
     fusion_mode: str = "nearest" # nearest | average - как сливать виды соседей, перекрывающие одни и те же пиксели
     fusion_seam_px: int = 6 #полуширина полосы сглаживания на границе между источниками (когда nearest)
+    graphcut_downscale: int = 2 #во сколько раз уменьшается изображение при поиске разреза (1 = полное разрешение)
+    graphcut_iters: int = 2 #число проходов алгоритма a-расширений
+    graphcut_prior: float = 0.002 #предпочтение ближайшего источника (стоимость пикселя самого дальнего источника)
+    graphcut_seam_px: int = 4 #полуширина маски шва M_seam для inpainting (0 = шов не перерисовывается)
+    poisson_band_px: int = 24 #ширина полосы пуассоновского смешивания вокруг шва (0 = выкл)
     hole_dilate_px: int = 12 #расширение маски дыр - полоса, перегенерируемая у стыка
     feather_px: int = 16 #размытие границы
     cover_margin_deg: float = 5.0 #запас у края сектора при проверке покрытия
@@ -42,6 +47,7 @@ class Config:
     depth_guided_eps: float = 1e-3 # меньше - сильнее привязка к границам RGB
     depth_scale: float = 1.0 #множитель метрической глубины
     remap_interp: str = "cubic" # linear | cubic | lanczos
+    warp_resample: str = "remap" # remap | splat - как переносить цвет при сдвиге камеры: интерполяцией или копированием ближайшего пикселя
 
     #obstacles
     obstacle_enabled: bool = True #подсистема препятствий включена
@@ -113,6 +119,10 @@ class Config:
         assert self.view_hfov <= self.sector_fov, "view_hfov больше sector_fov"
         assert self.check_length >= 2 * self.step, "следует check_length >= 2s"
         assert self.sector_width % 8 == 0 and self.sector_height % 8 == 0, "размер сектора кратен 8"
+        assert self.fusion_mode in ("graphcut", "nearest", "average"), "fusion_mode: graphcut | nearest | average"
+        assert self.graphcut_downscale >= 1 and self.graphcut_iters >= 1, "graphcut_downscale и graphcut_iters должны быть >= 1"
+        assert self.graphcut_prior >= 0.0, "graphcut_prior не может быть отрицательным"
+        assert self.graphcut_seam_px >= 0 and self.poisson_band_px >= 0, "graphcut_seam_px и poisson_band_px не могут быть отрицательными"
         assert self.remap_interp in ("linear", "cubic", "lanczos")
         assert self.seed_mode in ("per_call", "fixed")
         assert self.sd_scheduler in ("default", "euler_a", "dpmpp_2m", "ddim", "unipc")
@@ -137,9 +147,10 @@ class Config:
 SECTIONS = {
     "world": ["cell", "step", "n_sectors", "sector_fov", "view_hfov", "sector_width", "sector_height", "view_width", "view_height"],
     "memory": ["memory_window", "decode_cache"],
-    "neighbors": ["check_length", "max_sources", "min_source_coverage", "fusion_mode", "fusion_seam_px", "hole_dilate_px", "feather_px",
+    "neighbors": ["check_length", "max_sources", "min_source_coverage", "fusion_mode", "fusion_seam_px", "graphcut_downscale",
+                  "graphcut_iters", "graphcut_prior", "graphcut_seam_px", "poisson_band_px", "hole_dilate_px", "feather_px",
                   "cover_margin_deg", "seam_color_match", "seam_color_sigma", "seam_color_falloff"],
-    "warp": ["stretch_limit", "depth_edge_thresh", "depth_edge_dilate", "depth_guided_radius", "depth_guided_eps", "depth_scale", "remap_interp"],
+    "warp": ["stretch_limit", "depth_edge_thresh", "depth_edge_dilate", "depth_guided_radius", "depth_guided_eps", "depth_scale", "remap_interp", "warp_resample"],
     "obstacles": ["obstacle_enabled", "obstacle_depth", "obstacle_strip_margin", "obstacle_near_frac", "obstacle_min_width_px",
                   "obstacle_depth_jump", "obstacle_merge_dist", "obstacle_merge_angle", "obstacle_confirm_count",
                   "obstacle_player_radius", "obstacle_texture_mode", "obstacle_texture_px", "obstacle_ip_scale"],
@@ -160,8 +171,9 @@ NULLABLE = {"memory_window": int, "stretch_limit": float, "depth_edge_thresh": f
 
 # Параметры с фиксированным набором значений (в клиенте показываются выпадающим списком)
 CHOICES = {
-    "fusion_mode": ["nearest", "average"],
+    "fusion_mode": ["graphcut", "nearest", "average"],
     "remap_interp": ["linear", "cubic", "lanczos"],
+    "warp_resample": ["remap", "splat"],
     "seed_mode": ["per_call", "fixed"],
     "sd_scheduler": ["default", "euler_a", "dpmpp_2m", "ddim", "unipc"],
     "sd_dtype": ["float16", "float32"],
